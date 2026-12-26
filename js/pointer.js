@@ -112,8 +112,9 @@ document.addEventListener("focusin",function(e){
     var scrollable=(cs.overflowY==="auto"||cs.overflowY==="scroll")&&n.scrollHeight>n.clientHeight+2;
     if(scrollable){
       var r=el.getBoundingClientRect(),b=n.getBoundingClientRect();
-      if(r.top<b.top+8)n.scrollTop-=(b.top+8-r.top);
-      else if(r.bottom>b.bottom-8)n.scrollTop+=(r.bottom-b.bottom+8);
+      var scale=window.__fitK||1;
+      if(r.top<b.top+8)n.scrollTop-=Math.ceil((b.top+8-r.top)/scale);
+      else if(r.bottom>b.bottom-8)n.scrollTop+=Math.ceil((r.bottom-b.bottom+8)/scale);
     }
     n=n.parentNode;
   }

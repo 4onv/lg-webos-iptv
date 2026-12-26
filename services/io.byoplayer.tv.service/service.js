@@ -34,6 +34,6 @@ service.register("subfetch",function(message){
   });
 });
 var phone=require("./phone");
-service.register("phoneStart",function(message){phone.start(function(r){if(r.error)message.respond({returnValue:false,error:r.error});else{r.returnValue=true;message.respond(r);}},(message.payload||{}).mode,(message.payload||{}).label);});
-service.register("phonePoll",function(message){var r=phone.poll((message.payload||{}).token);r.returnValue=true;message.respond(r);});
-service.register("phoneStop",function(message){phone.stop();message.respond({returnValue:true});});
+service.register("phoneStart",function(message){phone.start(function(r){if(r.error)message.respond({returnValue:false,error:r.error});else{r.returnValue=true;message.respond(r);}},(message.payload||{}).mode,(message.payload||{}).label,(message.payload||{}).lang);});
+service.register("phonePoll",function(message){var r=phone.poll((message.payload||{}).token,(message.payload||{}).offset);r.returnValue=true;message.respond(r);});
+service.register("phoneStop",function(message){phone.stop((message.payload||{}).token);message.respond({returnValue:true});});

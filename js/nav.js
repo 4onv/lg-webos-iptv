@@ -11,7 +11,7 @@ function scope(){
   if(d.classList.contains("hidden"))return document;
   return d;
 }
-function visible(el){var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}
+function visible(el){if(el.disabled)return false;var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}
 function focusables(){
   return Array.prototype.slice.call(scope().querySelectorAll(".f")).filter(visible);
 }
@@ -20,16 +20,19 @@ function move(dir){
   if(!cur||!cur.classList||!cur.classList.contains("f")||list.indexOf(cur)<0){ if(list[0]) list[0].focus({preventScroll:true}); return; }
   var a=cur.getBoundingClientRect(), best=null, bs=1e9;
   var ax=a.left+a.width/2, ay=a.top+a.height/2;
+  /* In Arabic settings, small buttons and wide selectors align on the right. */
+  var rightAligned=document.body.classList.contains("rtl")&&cur.closest(".spane");
   list.forEach(function(el){
     if(el===cur) return;
     var b=el.getBoundingClientRect(), bx=b.left+b.width/2, by=b.top+b.height/2, dx=bx-ax, dy=by-ay, prim, sec;
+    if((dir==="left"||dir==="right")&&Math.min(a.bottom,b.bottom)<=Math.max(a.top,b.top))return;
     if(dir==="left"){ if(dx>=-2) return; prim=-dx; sec=Math.abs(dy); }
     else if(dir==="right"){ if(dx<=2) return; prim=dx; sec=Math.abs(dy); }
     else if(dir==="up"||dir==="down"){
       if(dir==="up"?dy>=-2:dy<=2) return; prim=Math.abs(dy);
       var ov=Math.min(a.right,b.right)-Math.max(a.left,b.left);
       if(ov<=0) return;
-      sec=Math.abs(a.left-b.left)*0.3;
+      sec=Math.abs(rightAligned?a.right-b.right:a.left-b.left)*0.3;
     }
     var s=prim+sec*3;
     if(s<bs){bs=s;best=el;}
