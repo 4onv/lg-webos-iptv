@@ -1,5 +1,5 @@
 /* oTTo - optional TMDB/OMDb metadata layer.
-   Cleans provider titles, queries TMDB for posters and Arabic synopsis and
+   Cleans provider titles, queries TMDB for posters and synopses in the production's preferred language and
    OMDb for IMDb ratings, and caches results in localStorage for 7 days.
    Everything stays on the TV. Built-in default keys are used until the user
    pastes their own free API keys in Settings -> Metadata. */
@@ -35,11 +35,17 @@ function yearOf(title){
 }
 
 function ck(title,type){var y=yearOf(title);return NS+type+":"+clean(title).toLowerCase()+(y?":"+y:"");}
-function cacheGet(title,type){
+function cacheGet(title,type,artOnly){
   try{var v=localStorage.getItem(ck(title,type));if(!v)return null;
-    var o=JSON.parse(v);if(!o||Date.now()-o.at>TTL)return null;return o.m||null;}catch(e){return null;}
+    var o=JSON.parse(v);if(!o||Date.now()-o.at>TTL)return null;
+    var m=o.m;
+    if(m&&m.localized)return m;
+    /* Pre-language-policy records can still supply artwork and ratings while
+       a fresh localized lookup runs. Never publish a legacy plot or title. */
+    return m&&artOnly?{poster:m.poster,backdrop:m.backdrop,rating:m.rating,votes:m.votes,year:m.year}:null;}catch(e){return null;}
 }
 function cacheSet(title,type,m){
+  m.localized=true;
   try{localStorage.setItem(ck(title,type),JSON.stringify({at:Date.now(),m:m}));rev++;}catch(e){
     /* quota full: drop oldest metadata entries and retry once */
     try{var ks=[],i;for(i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&k.indexOf(NS)===0)ks.push(k);}
@@ -61,12 +67,12 @@ function jget(url,ms){
 function tmdbPart(title,type,k){
   if(!k.tmdb)return Promise.resolve(null);
   var kind=type==="series"?"tv":"movie",q=encodeURIComponent(clean(title)),y=yearOf(title);
-  var u="https://api.themoviedb.org/3/search/"+kind+"?api_key="+encodeURIComponent(k.tmdb)+"&query="+q+"&language=ar&include_adult=false"+(y?(kind==="tv"?"&first_air_date_year=":"&year=")+y:"");
+  var u="https://api.themoviedb.org/3/search/"+kind+"?api_key="+encodeURIComponent(k.tmdb)+"&query="+q+"&language=en&include_adult=false"+(y?(kind==="tv"?"&first_air_date_year=":"&year=")+y:"");
   return jget(u).then(function(j){
     var r=j&&j.results&&j.results[0];
     if(!r&&!y)return null;
     if(!r&&y){ /* retry without the year */
-      var u2="https://api.themoviedb.org/3/search/"+kind+"?api_key="+encodeURIComponent(k.tmdb)+"&query="+q+"&language=ar&include_adult=false";
+      var u2="https://api.themoviedb.org/3/search/"+kind+"?api_key="+encodeURIComponent(k.tmdb)+"&query="+q+"&language=en&include_adult=false";
       return jget(u2).then(function(j2){return pick(j2,kind,k);});
     }
     return pick(j,kind,k);
@@ -77,29 +83,30 @@ function pick(j,kind,k){
   var m={poster:r.poster_path?("https://image.tmdb.org/t/p/w342"+r.poster_path):null,
     backdrop:r.backdrop_path?("https://image.tmdb.org/t/p/w780"+r.backdrop_path):null,
     plot:r.overview||"",
-    /* keep the original title for non-Arabic productions; Arabic title only
-       when the production itself is Arabic */
-    titleAr:(r.original_language==="ar"?(r.name||r.title):(r.original_title||r.original_name||r.name||r.title))||"",
+    titleAr:(r.original_language==="ar"?(r.original_title||r.original_name):(r.title||r.name||r.original_title||r.original_name))||"",
     year:((r.release_date||r.first_air_date||"")+"").slice(0,4),
     rating:r.vote_average>0?+r.vote_average.toFixed(1):0,id:r.id,src:"tmdb",
     /* 0.9.54: keep the vote count so the rows can tell a real 8.4 from a lone 10.0 */
     votes:r.vote_count||0,pop:r.popularity||0};
   m.ol=r.original_language||"";
-  if(m.plot)return fixPoster(m,r,kind,k);
-  /* Arabic overview missing: fall back to the English one */
-  var id=r.id,u="https://api.themoviedb.org/3/"+kind+"/"+id+"?api_key="+encodeURIComponent(k.tmdb)+"&language=en";
-  return jget(u).then(function(d){if(d&&d.overview)m.plot=d.overview;if(!m.poster&&d&&d.poster_path)m.poster="https://image.tmdb.org/t/p/w342"+d.poster_path;return m;}).catch(function(){return m;}).then(function(m2){return fixPoster(m2,r,kind,k);});
-}
-/* 0.9.50: the Arabic search returns the Arabic-translated poster. For foreign productions pick the poster in the original language instead (then English, then text-free). Arabic productions are left alone. */
-function fixPoster(m,r,kind,k){
-  var ol=r.original_language;
-  if(!ol||ol==="ar"||!k.tmdb)return Promise.resolve(m);
-  var u="https://api.themoviedb.org/3/"+kind+"/"+r.id+"/images?api_key="+encodeURIComponent(k.tmdb)+"&include_image_language="+encodeURIComponent(ol)+",en,null";
-  return jget(u).then(function(j){
-    var ps=(j&&j.posters)||[],best=null,i;
-    var rank=function(p){return p.iso_639_1===ol?0:(p.iso_639_1==="en"?1:(p.iso_639_1==null?2:3));};
-    for(i=0;i<ps.length;i++){if(rank(ps[i])<3&&(!best||rank(ps[i])<rank(best)))best=ps[i];}
-    if(best&&best.file_path)m.poster="https://image.tmdb.org/t/p/w342"+best.file_path;
+  /* Search in English. Only Arabic productions need another language request.
+     Do not publish the first (English) result while the Arabic one is pending. */
+  if(m.ol!=="ar"){
+    if(m.poster||!m.ol)return m;
+    var images="https://api.themoviedb.org/3/"+kind+"/"+r.id+"/images?api_key="+encodeURIComponent(k.tmdb)+"&include_image_language=en,"+encodeURIComponent(m.ol)+",null";
+    return jget(images).then(function(j){
+      var choices=j.posters||[],p=choices.filter(function(x){return x.iso_639_1==="en";})[0]||choices[0];
+      if(p&&p.file_path)m.poster="https://image.tmdb.org/t/p/w342"+p.file_path;
+      return m;
+    }).catch(function(){return m;});
+  }
+  var u="https://api.themoviedb.org/3/"+kind+"/"+r.id+"?api_key="+encodeURIComponent(k.tmdb)+"&language=ar";
+  return jget(u).then(function(d){
+    if(!d)return m;
+    m.titleAr=d.original_title||d.original_name||m.titleAr||d.title||d.name||"";
+    if(d.overview)m.plot=d.overview;
+    if(d.genres)m.genre=d.genres.map(function(g){return g.name;}).join("، ");
+    if(d.poster_path)m.poster="https://image.tmdb.org/t/p/w342"+d.poster_path;
     return m;
   }).catch(function(){return m;});
 }
@@ -121,48 +128,78 @@ function merge(a,b){
   if(!a)return b;if(!b)return a;
   return {poster:a.poster||b.poster,ol:a.ol||"",backdrop:a.backdrop||null,
     plot:a.plot||b.plot,titleAr:a.titleAr||"",
-    year:a.year||b.year,genre:b.genre||"",id:a.id||null, /* OMDb carries the clean genre list */
+    year:a.year||b.year,genre:a.genre||b.genre||"",id:a.id||null,votes:a.votes||0, /* OMDb carries the clean genre list */
     rating:(b.src==="omdb"&&b.rating)||a.rating||b.rating||0, /* IMDb rating wins when present */
     src:"tmdb+omdb"};
 }
 
-var queue=[],active=0,doneCbs={};
+/* Do not let the order of provider and metadata replies decide the language. */
+function detail(item,m,p){
+  m=m||{};p=p||{};
+  var arabic=/[\u0621-\u064a]/;
+  var ar=(m.ol||p.original_language)?(m.ol||p.original_language)==="ar":arabic.test(clean(item.name));
+  function prefer(a,b){
+    if(!a)return b||"";
+    if(!b)return a;
+    return arabic.test(a)===ar||arabic.test(b)!==ar?a:b;
+  }
+  var bd=p.backdrop_path;
+  return {title:prefer(m.titleAr,item.name),plot:prefer(m.plot,p.plot||p.description),
+    genre:prefer(m.genre,p.genre),duration:p.duration||"",
+    year:m.year||String(p.releasedate||p.releaseDate||p.year||"").slice(0,4),
+    rating:m.rating||+p.rating||item.rating||0,
+    poster:m.poster||item.logo||p.movie_image||p.cover,
+    backdrop:m.backdrop||(Array.isArray(bd)?bd[0]:bd)};
+}
+var queue=[],active=0,jobs={};
 function pump(){
   while(active<MAXQ&&queue.length){
-    var job=queue.shift();active++;
     (function(job){
       var k=keys();
+      active++;
+      function finish(m){
+        delete jobs[job.key];active--;
+        if(m&&(m.poster||m.plot||m.rating||m.titleAr))cacheSet(job.title,job.type,m);
+        job.cbs.forEach(function(f){try{f(m);}catch(e){}});
+        pump();
+      }
       Promise.all([tmdbPart(job.title,job.type,k),omdbPart(job.title,job.type,k)]).then(function(r){
-        var m=merge(r[0],r[1]);
-        if(m&&(m.poster||m.plot||m.rating))cacheSet(job.title,job.type,m);
-        active--;job.cbs.forEach(function(f){try{f(m);}catch(e){}});pump();
-      });
-    })(job);
+        finish(merge(r[0],r[1]));
+      },function(){finish(null);});
+    })(queue.shift());
   }
 }
-/* Fetch metadata for a title, calling cb(meta) once (meta may be null). */
-function warm(title,type,cb){
-  if(!enabled()||!title)return;
+/* A detail request jumps ahead of background posters, including when the
+   same title is already waiting. Year and movie/series are part of its key. */
+function warm(title,type,cb,background){
+  if(!enabled()||!title){cb(null);return;}
   var c=cacheGet(title,type);if(c){cb(c);return;}
-  var key=type+":"+clean(title).toLowerCase();
-  for(var i=0;i<queue.length;i++)if(queue[i]._k===key){queue[i].cbs.push(cb);return;}
-  var job={title:title,type:type,cbs:[cb],_k:key};queue.push(job);pump();
+  var key=ck(title,type),job=jobs[key];
+  if(job){
+    job.cbs.push(cb);
+    var i=queue.indexOf(job);
+    if(!background&&i>0){queue.splice(i,1);queue.unshift(job);}
+    return;
+  }
+  job=jobs[key]={title:title,type:type,cbs:[cb],key:key};
+  if(background)queue.push(job);else queue.unshift(job);
+  pump();
 }
 /* Synchronous read for rendering: cached meta or null. */
-function cached(title,type){return enabled()?cacheGet(title,type):null;}
+function cached(title,type){return enabled()?cacheGet(title,type,true):null;}
 /* Prefetch a page of items (bounded by the 24-item pagination). */
 function warmPage(items,type){
   if(!enabled())return;
   var seen={};
   items.forEach(function(it){
-    var n=it&&(it.name||it.title);if(!n||it.type==="live")return;var k=clean(n).toLowerCase();
+    var n=it&&(it.name||it.title);if(!n||it.type==="live")return;
+    var itype=type||(it.type==="series"?"series":"movie"),k=ck(n,itype);
     if(seen[k])return;seen[k]=1;
-    var itype=type||(it.type==="series"?"series":"movie");
     warm(n,itype,function(m){if(!m)return;
       /* update any rendered card for this item */
       try{Array.prototype.forEach.call(document.querySelectorAll(".card"),function(cd){
         if(!cd._item)return;var cn=cd._item.name||cd._item.title;
-        if(clean(cn).toLowerCase()!==k)return;
+        if(cd._item.type==="live"||ck(cn,cd._item.type==="series"?"series":"movie")!==k)return;
         if(m.poster&&cd._img){
           cd._src=m.poster;
           /* 0.9.38: a fresh page of posters goes through the 8-concurrent image
@@ -175,7 +212,7 @@ function warmPage(items,type){
         if(m.rating){var bg=cd.querySelector(".badge");if(bg)bg.textContent="★ "+(+m.rating).toFixed(1);
           else if(cd._item.type!=="live"){var bd=document.createElement("div");bd.className="badge";bd.textContent="★ "+(+m.rating).toFixed(1);cd.appendChild(bd);}}
       });}catch(e){}
-    });
+    },true);
   });
 }
 
@@ -215,16 +252,16 @@ function castOf(tmdbId,kind,cb){
 }
 function personWorks(personId,cb){
   var k=keys();if(!k.tmdb||!personId){cb(null);return;}
-  var key=NS+"person:"+personId;
+  var key=NS+"person:localized:"+personId;
   try{var v=localStorage.getItem(key);if(v){var o=JSON.parse(v);if(Date.now()-o.at<TTL){cb(o.m);return;}}}catch(e){}
-  var u="https://api.themoviedb.org/3/person/"+personId+"/combined_credits?api_key="+encodeURIComponent(k.tmdb)+"&language=ar";
+  var u="https://api.themoviedb.org/3/person/"+personId+"/combined_credits?api_key="+encodeURIComponent(k.tmdb)+"&language=en";
   jget(u).then(function(j){
     var seen={},works=(j&&j.cast||[]).filter(function(c){
       if(!c.poster_path||seen[c.media_type+c.id])return false;seen[c.media_type+c.id]=1;
       return (c.vote_count||0)>=5;
     }).map(function(c){
       return {tmdbId:c.id,kind:c.media_type==="tv"?"series":"movie",
-        title:c.title||c.name||"",poster:"https://image.tmdb.org/t/p/w342"+c.poster_path,
+        title:(c.original_language==="ar"&&(c.original_name||c.original_title))||c.title||c.name||"",poster:"https://image.tmdb.org/t/p/w342"+c.poster_path,
         year:String(c.release_date||c.first_air_date||"").slice(0,4),
         rating:c.vote_average>0?+c.vote_average.toFixed(1):0,pop:c.popularity||0};});
     works.sort(function(a,b){return b.pop-a.pop;});
@@ -233,5 +270,5 @@ function personWorks(personId,cb){
     cb(works);
   }).catch(function(){cb(null);});
 }
-window.Meta={clean:clean,yearOf:yearOf,enabled:enabled,keys:keys,cached:cached,warm:warm,warmPage:warmPage,castOf:castOf,idOf:idOf,personWorks:personWorks,rev:function(){return rev;}};
+window.Meta={detail:detail,clean:clean,yearOf:yearOf,enabled:enabled,keys:keys,cached:cached,warm:warm,warmPage:warmPage,castOf:castOf,idOf:idOf,personWorks:personWorks,rev:function(){return rev;}};
 })();
